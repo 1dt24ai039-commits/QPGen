@@ -1,4 +1,4 @@
-import { Building2, FileText, History, Home, Settings } from "lucide-react";
+import { Building2, FileText, History, Home, Settings, ShieldCheck } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -17,12 +17,22 @@ const navItems = [
   { href: "/generate", icon: FileText, label: "Generate Paper" },
   { href: "/questions", icon: Building2, label: "Question Bank" },
   { href: "/history", icon: History, label: "History" },
+  { href: "/review", icon: ShieldCheck, label: "Pending Reviews" },
   { href: "/settings", icon: Settings, label: "Settings" },
 ];
 
 export function Layout({ children }: LayoutProps) {
-  const [location] = useLocation();
+  const [location, setLocation] = useLocation();
   const { theme, setTheme } = useTheme();
+
+  const handleLogout = () => {
+    localStorage.removeItem("access_token");
+    setLocation("/login");
+  };
+
+  if (location === "/login") {
+    return <div className="min-h-screen bg-background">{children}</div>;
+  }
 
   return (
     <div className="flex h-screen bg-background overflow-hidden">
@@ -90,6 +100,9 @@ export function Layout({ children }: LayoutProps) {
               <Sun className="h-5 w-5 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
               <Moon className="absolute h-5 w-5 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
               <span className="sr-only">Toggle theme</span>
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleLogout}>
+              Logout
             </Button>
           </div>
         </header>

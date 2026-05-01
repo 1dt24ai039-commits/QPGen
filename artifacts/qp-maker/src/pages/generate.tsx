@@ -17,13 +17,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { departments, subjects, questionBank } from "@/lib/mock-data";
+import { departments } from "@/lib/mock-data";
 import { PaperPreview } from "@/components/paper-preview";
+import { useCreatePaperApiV1PapersGeneratePost, useSubjectsApiV1SubjectsGet, useAddQuestionApiV1QuestionsPost } from "@workspace/api-client-react";
 
 const step1Schema = z.object({
   department: z.string().min(1, "Required"),
-  subjectName: z.string().min(1, "Required"),
-  subjectCode: z.string().min(1, "Required"),
+  subjectId: z.string().min(1, "Required"),
   semester: z.string().min(1, "Required"),
   batch: z.string().min(1, "Required"),
   maxMarks: z.coerce.number().min(1, "Required").default(50),
@@ -44,6 +44,25 @@ export default function GeneratePaper() {
   const [currentStep, setCurrentStep] = useState(1);
   const [isAutoGenerate, setIsAutoGenerate] = useState(true);
   const [generatedQuestions, setGeneratedQuestions] = useState<any[]>([]);
+  const [difficultyDist, setDifficultyDist] = useState({ easy: 30, medium: 50, hard: 20 });
+  const [coTargets, setCoTargets] = useState<Record<string, number>>({ 
+    "CO1": 20, "CO2": 20, "CO3": 20, "CO4": 20, "CO5": 20 
+  });
+
+  const { data: subjectsData = [] } = useSubjectsApiV1SubjectsGet();
+
+  const generatePaperMutation = useCreatePaperApiV1PapersGeneratePost({
+    mutation: {
+      onSuccess: (data: any) => {
+        setGeneratedQuestions(data.questions || []);
+        setCurrentStep(3);
+        toast.success("Question paper generated successfully!");
+      },
+      onError: (error: any) => {
+        toast.error(`Generation failed: ${error.message || 'Unknown error'}`);
+      }
+    }
+  });
 
   const form = useForm<z.infer<typeof step1Schema>>({
     resolver: zodResolver(step1Schema),
@@ -55,11 +74,28 @@ export default function GeneratePaper() {
   });
 
   const generateQuestions = () => {
-    // Mock generation
-    const selected = questionBank.slice(0, 10);
-    setGeneratedQuestions(selected);
-    setCurrentStep(3);
-    toast.success("Question paper generated successfully!");
+    const values = form.getValues();
+    const durationMinutes = values.duration.includes('1.5') ? 90 : parseInt(values.duration) * 60 || 60;
+    const subject = subjectsData.find(s => s.id.toString() === values.subjectId);
+    
+    generatePaperMutation.mutate({
+      data: {
+        subject_id: parseInt(values.subjectId),
+        title: `${values.examType} - ${subject?.name || 'Paper'}`,
+        exam_type: values.examType,
+        semester: values.semester,
+        batch: values.batch,
+        max_marks: values.maxMarks,
+        duration_minutes: durationMinutes,
+        exam_date: values.dateOfIat,
+        teaching_department: values.teachingDept,
+        prompt: `Generate a ${values.examType} paper for subject ID ${values.subjectId}`,
+        rbt_levels: values.rbtLevels,
+        allow_ai_rewrite: isAutoGenerate,
+        difficulty_distribution: difficultyDist,
+        co_targets: coTargets
+      }
+    });
   };
 
   const handleDownload = () => {
@@ -173,27 +209,24 @@ export default function GeneratePaper() {
 
                       <FormField
                         control={form.control}
-                        name="subjectName"
+                        name="subjectId"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel>Subject Name</FormLabel>
-                            <FormControl>
-                              <Input placeholder="e.g. Machine Learning" {...field} />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name="subjectCode"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Subject Code</FormLabel>
-                            <FormControl>
-                              <Input placeholder="e.g. 21AI51" {...field} />
-                            </FormControl>
+                            <FormLabel>Subject</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select subject" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                {subjectsData.map(s => (
+                                  <SelectItem key={s.id} value={s.id.toString()}>
+                                    {s.name} ({s.code})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
                             <FormMessage />
                           </FormItem>
                         )}
@@ -397,23 +430,38 @@ export default function GeneratePaper() {
                         <div className="space-y-3">
                           <div className="flex justify-between items-center">
                             <Label>Easy (L1, L2)</Label>
-                            <span className="text-sm font-medium">30%</span>
+                            <span className="text-sm font-medium">{difficultyDist.easy}%</span>
                           </div>
-                          <Slider defaultValue={[30]} max={100} step={5} />
+                          <Slider 
+                            value={[difficultyDist.easy]} 
+                            max={100} 
+                            step={5} 
+                            onValueChange={(val) => setDifficultyDist(prev => ({ ...prev, easy: val[0] }))}
+                          />
                         </div>
                         <div className="space-y-3">
                           <div className="flex justify-between items-center">
                             <Label>Medium (L3, L4)</Label>
-                            <span className="text-sm font-medium">50%</span>
+                            <span className="text-sm font-medium">{difficultyDist.medium}%</span>
                           </div>
-                          <Slider defaultValue={[50]} max={100} step={5} />
+                          <Slider 
+                            value={[difficultyDist.medium]} 
+                            max={100} 
+                            step={5} 
+                            onValueChange={(val) => setDifficultyDist(prev => ({ ...prev, medium: val[0] }))}
+                          />
                         </div>
                         <div className="space-y-3">
                           <div className="flex justify-between items-center">
                             <Label>Hard (L5, L6)</Label>
-                            <span className="text-sm font-medium">20%</span>
+                            <span className="text-sm font-medium">{difficultyDist.hard}%</span>
                           </div>
-                          <Slider defaultValue={[20]} max={100} step={5} />
+                          <Slider 
+                            value={[difficultyDist.hard]} 
+                            max={100} 
+                            step={5} 
+                            onValueChange={(val) => setDifficultyDist(prev => ({ ...prev, hard: val[0] }))}
+                          />
                         </div>
                       </div>
                     </div>
@@ -421,10 +469,15 @@ export default function GeneratePaper() {
                     <div className="space-y-4">
                       <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">CO Coverage Targets</h3>
                       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-                        {["CO1", "CO2", "CO3", "CO4", "CO5"].map((co, i) => (
+                        {["CO1", "CO2", "CO3", "CO4", "CO5"].map((co) => (
                           <div key={co} className="space-y-2 p-4 border rounded-lg bg-card">
                             <Label className="text-center block w-full">{co}</Label>
-                            <Input type="number" defaultValue={20} className="text-center" />
+                            <Input 
+                              type="number" 
+                              value={coTargets[co]} 
+                              onChange={(e) => setCoTargets(prev => ({ ...prev, [co]: parseInt(e.target.value) || 0 }))}
+                              className="text-center" 
+                            />
                             <span className="text-xs text-center block text-muted-foreground">%</span>
                           </div>
                         ))}
@@ -443,8 +496,16 @@ export default function GeneratePaper() {
               </CardContent>
               <CardFooter className="bg-muted/30 flex justify-between p-4 border-t">
                 <Button variant="outline" onClick={() => setCurrentStep(1)}>Back</Button>
-                <Button onClick={generateQuestions} className="px-8">
-                  Generate Paper <Zap className="ml-2 h-4 w-4" />
+                <Button onClick={generateQuestions} disabled={generatePaperMutation.isPending} className="px-8">
+                  {generatePaperMutation.isPending ? (
+                    <>
+                      <RotateCw className="mr-2 h-4 w-4 animate-spin" /> Generating...
+                    </>
+                  ) : (
+                    <>
+                      Generate Paper <Zap className="ml-2 h-4 w-4" />
+                    </>
+                  )}
                 </Button>
               </CardFooter>
             </motion.div>
@@ -477,7 +538,20 @@ export default function GeneratePaper() {
               <CardContent className="p-0 bg-muted/30">
                 <div className="p-6 overflow-x-auto">
                   <div className="min-w-[800px] bg-white p-8 shadow-sm border mx-auto text-black">
-                    <PaperPreview formData={form.getValues()} questions={generatedQuestions} />
+                    <PaperPreview 
+                      formData={{
+                        ...form.getValues(),
+                        subjectName: subjectsData.find(s => s.id.toString() === form.getValues().subjectId)?.name || 'Subject'
+                      }} 
+                      questions={generatedQuestions?.map(q => ({
+                        id: q.id,
+                        text: q.text,
+                        marks: q.custom_marks || 0,
+                        co: "CO", // Map proper CO if available
+                        bloomLevel: "L", // Map proper RBT if available
+                        difficulty: "Medium"
+                      })) || []} 
+                    />
                   </div>
                 </div>
               </CardContent>

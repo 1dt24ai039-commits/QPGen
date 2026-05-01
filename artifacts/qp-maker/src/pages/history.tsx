@@ -4,19 +4,49 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { historyData, questionBank } from "@/lib/mock-data";
 import { toast } from "sonner";
 import { PaperPreview } from "@/components/paper-preview";
+import { 
+  useListPapersApiV1PapersGet, 
+  useRemovePaperApiV1PapersPaperIdDelete, 
+  useSubjectsApiV1SubjectsGet,
+  getListPapersApiV1PapersGetQueryKey
+} from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { format } from "date-fns";
 
 export default function History() {
+  const queryClient = useQueryClient();
   const [selectedPaper, setSelectedPaper] = useState<any>(null);
 
-  const handleDelete = (id: string) => {
-    toast.success(`Paper ${id} deleted permanently`);
+  const { data: papers = [], isLoading } = useListPapersApiV1PapersGet();
+  const { data: subjects = [] } = useSubjectsApiV1SubjectsGet();
+
+  const deletePaperMutation = useRemovePaperApiV1PapersPaperIdDelete({
+    mutation: {
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: getListPapersApiV1PapersGetQueryKey() });
+        toast.success("Paper deleted successfully");
+      },
+      onError: () => {
+        toast.error("Failed to delete paper");
+      }
+    }
+  });
+
+  const getSubjectName = (subjectId: number) => {
+    return subjects.find(s => s.id === subjectId)?.name || `Subject ${subjectId}`;
   };
 
-  const handleDownload = (id: string) => {
-    toast.success(`Downloading paper ${id}.docx...`);
+  const handleDelete = (id: number) => {
+    if (confirm("Are you sure you want to delete this paper?")) {
+      deletePaperMutation.mutate({ paperId: id });
+    }
+  };
+
+  const handleDownload = (id: number) => {
+    window.open(`/api/v1/papers/${id}/download`, "_blank");
+    toast.success("Downloading paper...");
   };
 
   return (
@@ -40,43 +70,57 @@ export default function History() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {historyData.map((paper) => (
-              <TableRow key={paper.id}>
-                <TableCell className="font-medium font-mono text-xs">{paper.id}</TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-2">
-                    <FileText className="h-4 w-4 text-primary opacity-70" />
-                    {paper.subject}
-                  </div>
-                </TableCell>
-                <TableCell>{paper.examType}</TableCell>
-                <TableCell>{paper.semester}</TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                    <Calendar className="h-3 w-3" />
-                    {paper.generatedOn}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <Badge variant={paper.status === 'Downloaded' ? 'default' : 'secondary'} className="font-normal">
-                    {paper.status}
-                  </Badge>
-                </TableCell>
-                <TableCell className="text-right">
-                  <div className="flex justify-end gap-2">
-                    <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => setSelectedPaper(paper)}>
-                      <Eye className="h-4 w-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => handleDownload(paper.id)}>
-                      <Download className="h-4 w-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(paper.id)}>
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
+            {isLoading ? (
+              <TableRow>
+                <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
+                  Loading generated papers...
                 </TableCell>
               </TableRow>
-            ))}
+            ) : papers.length > 0 ? (
+              papers.map((paper) => (
+                <TableRow key={paper.id}>
+                  <TableCell className="font-medium font-mono text-xs">#{paper.id}</TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-primary opacity-70" />
+                      {getSubjectName(paper.subject_id)}
+                    </div>
+                  </TableCell>
+                  <TableCell>{paper.exam_type}</TableCell>
+                  <TableCell>{paper.semester}</TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-2 text-muted-foreground text-sm">
+                      <Calendar className="h-3 w-3" />
+                      {format(new Date(paper.created_at), "MMM d, yyyy")}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={paper.status === 'approved' ? 'default' : 'secondary'} className="font-normal capitalize">
+                      {paper.status.replace("_", " ")}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex justify-end gap-2">
+                      <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => setSelectedPaper(paper)}>
+                        <Eye className="h-4 w-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => handleDownload(paper.id)}>
+                        <Download className="h-4 w-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(paper.id)} disabled={deletePaperMutation.isPending}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))
+            ) : (
+              <TableRow>
+                <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
+                  No generated papers found.
+                </TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </div>
@@ -86,8 +130,8 @@ export default function History() {
           <DialogHeader className="p-6 border-b pb-4">
             <div className="flex items-center justify-between pr-8">
               <div>
-                <DialogTitle className="text-xl">{selectedPaper?.id}</DialogTitle>
-                <p className="text-sm text-muted-foreground mt-1">Generated on {selectedPaper?.generatedOn}</p>
+                <DialogTitle className="text-xl">{selectedPaper?.title}</DialogTitle>
+                <p className="text-sm text-muted-foreground mt-1">Generated on {selectedPaper?.created_at ? format(new Date(selectedPaper.created_at), "PPP") : ""}</p>
               </div>
               <Button size="sm" onClick={() => selectedPaper && handleDownload(selectedPaper.id)}>
                 <Download className="mr-2 h-4 w-4" /> Download .docx
@@ -98,11 +142,18 @@ export default function History() {
             <div className="bg-white p-8 shadow-sm border max-w-3xl mx-auto">
               <PaperPreview 
                 formData={{
-                  subjectName: selectedPaper?.subject,
-                  examType: selectedPaper?.examType,
+                  subjectName: getSubjectName(selectedPaper?.subject_id),
+                  examType: selectedPaper?.exam_type,
                   semester: selectedPaper?.semester
                 }} 
-                questions={questionBank.slice(0, 10)} 
+                questions={selectedPaper?.questions?.map((q: any) => ({
+                  id: q.id,
+                  text: q.text,
+                  marks: q.custom_marks || 0,
+                  co: "CO", // Real preview would need full question details
+                  bloomLevel: "L",
+                  difficulty: "Unknown"
+                })) || []} 
               />
             </div>
           </div>
