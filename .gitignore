@@ -47,3 +47,19 @@ Thumbs.db
 # local caches
 .cache/
 .local/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# App Data
+backend/qpgen.db
+backend/.env
+storage/
+uploads/
+*.docx
+!backend/.env.example
