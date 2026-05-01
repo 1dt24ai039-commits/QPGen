@@ -6,7 +6,7 @@ minimumReleaseAgeExclude:
   - typescript
 
 packages:
-  - artifacts/*
+  - frontend/*
   - lib/*
   - lib/integrations/*
   - scripts
