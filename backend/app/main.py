@@ -8,6 +8,7 @@ logging.basicConfig(
 logger = logging.getLogger("app")
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +19,17 @@ from sqlalchemy.orm import Session, selectinload
 from .auth import create_auth_tokens, decode_token, get_current_user, require_roles
 from .config import settings
 from .database import Base, engine, get_db, SessionLocal
-from .models import AuditLog, Department, PaperStatus, QuestionPaper, Role, Subject, User
+from .models import (
+    AuditLog,
+    Department,
+    PaperStatus,
+    Question,
+    QuestionPaper,
+    Role,
+    Subject,
+    TeacherSubject,
+    User,
+)
 from .schemas import (
     AdminUserCreate,
     AuditLogResponse,
@@ -28,6 +39,7 @@ from .schemas import (
     PaperResponse,
     PaperUpdateRequest,
     QuestionCreate,
+    QuestionBankSummaryResponse,
     QuestionResponse,
     RefreshRequest,
     ReviewActionRequest,
@@ -58,6 +70,13 @@ from .services import (
     update_paper,
 )
 
+from .ai_service import (
+    process_question_bank,
+    select_questions_for_paper,
+    summarize_question_bank,
+)
+from .generator import PaperConfig, build_question_blueprint, generate_question_paper
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -77,6 +96,53 @@ app.add_middleware(
 )
 
 
+def _build_coverage_stats(
+    questions: list[Question],
+    blueprint: list[dict[str, int | str]],
+    requested_modules: list[int],
+    requested_rbt: dict[str, int],
+    requested_co: dict[str, int],
+) -> dict:
+    slot_marks = [int(slot["marks"]) for slot in blueprint[: len(questions)]]
+    total = sum(slot_marks) or 1
+    by_module = {str(module): 0 for module in (requested_modules or [1, 2, 3, 4, 5])}
+    by_rbt = {f"L{level}": 0 for level in range(1, 7)}
+    by_co = {f"CO{level}": 0 for level in range(1, 7)}
+
+    for question, marks in zip(questions, slot_marks):
+        by_module[str(question.module_number)] = (
+            by_module.get(str(question.module_number), 0) + marks
+        )
+        by_rbt[question.bloom_level] = by_rbt.get(question.bloom_level, 0) + marks
+        by_co[question.course_outcome.upper()] = (
+            by_co.get(question.course_outcome.upper(), 0) + marks
+        )
+
+    return {
+        "question_count": len(questions),
+        "by_module": by_module,
+        "by_rbt": by_rbt,
+        "by_co": by_co,
+        "requested": {
+            "modules": requested_modules,
+            "rbt": requested_rbt,
+            "co": requested_co,
+        },
+        "percentages": {
+            "co": {
+                key: round((value / total) * 100)
+                for key, value in by_co.items()
+                if key in requested_co or value
+            },
+            "modules": {
+                key: round((value / total) * 100)
+                for key, value in by_module.items()
+                if int(key) in requested_modules or value
+            },
+        },
+    }
+
+
 @app.get("/api/v1/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "model": settings.ollama_model}
@@ -88,13 +154,19 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, str
 
 
 @app.post("/api/v1/auth/refresh", response_model=TokenResponse)
-def refresh_token(payload: RefreshRequest, db: Session = Depends(get_db)) -> dict[str, str]:
+def refresh_token(
+    payload: RefreshRequest, db: Session = Depends(get_db)
+) -> dict[str, str]:
     decoded = decode_token(payload.refresh_token)
     if decoded.get("type") != "refresh":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
+        )
     user = db.get(User, int(decoded["sub"]))
     if user is None or not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="User unavailable"
+        )
     return create_auth_tokens(user)
 
 
@@ -115,7 +187,9 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) ->
 
 
 @app.get("/api/v1/subjects", response_model=list[SubjectResponse])
-def subjects(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> list[dict]:
+def subjects(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[dict]:
     stmt = select(Subject).options(selectinload(Subject.department))
     if user.role != Role.ADMIN and user.dept_id is not None:
         stmt = stmt.where(Subject.dept_id == user.dept_id)
@@ -157,6 +231,262 @@ def upload_question_bank(
     }
 
 
+@app.post("/api/v1/ai/process-question-bank")
+async def ai_process_question_bank(
+    subject_id: int,
+    file: UploadFile = File(...),
+    user: User = Depends(require_roles(Role.TEACHER, Role.HOD, Role.ADMIN)),
+    db: Session = Depends(get_db),
+) -> dict:
+    result = await process_question_bank(file, subject_id, user.id, db)
+    return {
+        "success": result.success,
+        "document_id": result.document_id,
+        "filename": result.filename,
+        "total_extracted": result.total_extracted,
+        "auto_approved": result.auto_approved,
+        "processing_time": round(result.processing_time, 2),
+        "ai_model": result.ai_model,
+        "ai_mode": result.ai_mode,
+        "summary": result.summary,
+        "error": result.error,
+    }
+
+
+@app.get(
+    "/api/v1/ai/question-bank-summary",
+    response_model=QuestionBankSummaryResponse,
+)
+def ai_question_bank_summary(
+    subject_id: int | None = None,
+    user: User = Depends(require_roles(Role.TEACHER, Role.HOD, Role.ADMIN)),
+    db: Session = Depends(get_db),
+) -> dict:
+    subject_ids: list[int] | None = None
+    teacher_id: int | None = user.id if user.role == Role.TEACHER else None
+
+    if subject_id is not None:
+        subject = db.get(Subject, subject_id)
+        if subject is None:
+            raise HTTPException(status_code=404, detail="Subject not found")
+        if user.role != Role.ADMIN and user.dept_id != subject.dept_id:
+            raise HTTPException(status_code=403, detail="Department access denied")
+        if user.role == Role.TEACHER:
+            assigned = db.scalar(
+                select(Subject.id)
+                .join_from(Subject, TeacherSubject, Subject.id == TeacherSubject.subject_id)
+                .where(TeacherSubject.teacher_id == user.id, Subject.id == subject_id)
+            )
+            if assigned is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Teacher is not assigned to this subject",
+                )
+        subject_ids = [subject_id]
+    elif user.role == Role.HOD and user.dept_id is not None:
+        subject_ids = list(
+            db.scalars(select(Subject.id).where(Subject.dept_id == user.dept_id))
+        )
+
+    summary = summarize_question_bank(db, subject_ids=subject_ids, teacher_id=teacher_id)
+    return {
+        "total_documents": summary.total_documents,
+        "total_questions": summary.total_questions,
+        "verified_questions": summary.verified_questions,
+        "pending_questions": summary.pending_questions,
+        "retrieval_ready_questions": summary.retrieval_ready_questions,
+        "by_module": summary.by_module,
+        "by_rbt": summary.by_rbt,
+        "by_co": summary.by_co,
+        "by_difficulty": summary.by_difficulty,
+        "recent_documents": summary.recent_documents,
+        "gaps": summary.gaps,
+    }
+
+
+@app.post("/api/v1/ai/generate-paper")
+async def ai_generate_paper(
+    payload: GeneratePaperRequest,
+    user: User = Depends(require_roles(Role.TEACHER, Role.HOD, Role.ADMIN)),
+    db: Session = Depends(get_db),
+) -> dict:
+    subject = db.get(Subject, payload.subject_id)
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
+
+    rbt_dist = payload.model_dump().get(
+        "rbt_levels", ["L1", "L2", "L3", "L4", "L5", "L6"]
+    )
+    rbt_dict = {rbt: 100 // len(rbt_dist) for rbt in rbt_dist}
+
+    co_targets = payload.model_dump().get("co_targets", {})
+    if not co_targets:
+        co_targets = {f"CO{i}": 100 // 5 for i in range(1, 6)}
+
+    modules = payload.model_dump().get("module_numbers", [1, 2, 3, 4, 5])
+    difficulty = payload.model_dump().get("difficulty", "medium")
+    blueprint = build_question_blueprint(payload.max_marks)
+    manual_question_ids = list(dict.fromkeys(payload.manual_question_ids))
+
+    if manual_question_ids:
+        question_rows = list(
+            db.scalars(
+                select(Question).where(
+                    Question.subject_id == payload.subject_id,
+                    Question.id.in_(manual_question_ids),
+                )
+            )
+        )
+        question_by_id = {question.id: question for question in question_rows}
+        questions = [
+            question_by_id[question_id]
+            for question_id in manual_question_ids
+            if question_id in question_by_id
+        ]
+        coverage_stats = _build_coverage_stats(
+            questions,
+            blueprint,
+            modules,
+            rbt_dict,
+            co_targets,
+        )
+    else:
+        selection = await select_questions_for_paper(
+            db,
+            payload.subject_id,
+            payload.max_marks,
+            modules,
+            rbt_dict,
+            co_targets,
+            difficulty,
+            payload.prompt,
+        )
+        questions = selection.questions
+        coverage_stats = selection.coverage_stats
+
+    if not questions:
+        raise HTTPException(
+            status_code=400,
+            detail="No suitable questions found for the selected criteria",
+        )
+
+    if len(questions) < len(blueprint):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"The selected question bank cannot fully populate this {payload.max_marks}-mark "
+                f"template. Required {len(blueprint)} slot-ready questions, found {len(questions)}."
+            ),
+        )
+
+    dept_name = subject.department.name if subject.department else "CSE"
+
+    config = PaperConfig(
+        department=dept_name,
+        subject=subject.name,
+        subject_code=subject.code,
+        semester=payload.semester,
+        max_marks=payload.max_marks,
+        duration=f"{payload.duration_minutes} Minutes",
+        date=payload.exam_date.strftime("%d-%m-%Y")
+        if payload.exam_date
+        else "To be announced",
+        batch=payload.batch,
+        teaching_department=payload.teaching_department,
+        exam_type=payload.exam_type,
+        modules=modules,
+        rbt_levels=rbt_dist,
+        co_targets=list(co_targets.keys()),
+        instructions=payload.instructions,
+        co_descriptions=payload.co_descriptions,
+        co_percentages=coverage_stats.get("percentages", {}).get("co", {}),
+        module_percentages=coverage_stats.get("percentages", {}).get("modules", {}),
+        template_note=(
+            "Answer any FIVE full questions, choosing at least ONE question from each MODULE"
+            if payload.max_marks >= 100
+            else None
+        ),
+        template_family="semester-end" if payload.max_marks >= 100 else "internal-assessment",
+    )
+
+    questions_data = [
+        {
+            "text": q.text,
+            "marks": blueprint[index]["marks"],
+            "course_outcome": q.course_outcome,
+            "bloom_level": q.bloom_level,
+            "module_number": q.module_number,
+        }
+        for index, q in enumerate(questions[: len(blueprint)])
+    ]
+
+    output_path = Path(settings.storage_path) / "papers"
+    docx_path = generate_question_paper(config, questions_data, output_path)
+
+    paper = QuestionPaper(
+        subject_id=payload.subject_id,
+        teacher_id=user.id,
+        title=payload.title,
+        exam_type=payload.exam_type,
+        semester=payload.semester,
+        batch=payload.batch,
+        max_marks=payload.max_marks,
+        duration_minutes=payload.duration_minutes,
+        exam_date=payload.exam_date,
+        teaching_department=payload.teaching_department,
+        prompt_used=payload.prompt,
+        generated_summary=(
+            f"{'Manually selected' if manual_question_ids else 'AI selected'} "
+            f"{len(questions_data)} slot-aligned questions for {subject.code} across "
+            f"{len({question.module_number for question in questions[: len(blueprint)]})} modules."
+        ),
+        ai_config_json={
+            "rbt_levels": rbt_dist,
+            "module_numbers": modules,
+            "co_targets": co_targets,
+            "co_descriptions": payload.co_descriptions,
+            "difficulty": difficulty,
+            "manual_question_ids": manual_question_ids,
+            "instructions": payload.instructions,
+            "template_note": (
+                "Answer any FIVE full questions, choosing at least ONE question from each MODULE"
+                if payload.max_marks >= 100
+                else None
+            ),
+            "coverage_stats": coverage_stats,
+        },
+        status=PaperStatus.DRAFT,
+        download_path=str(docx_path),
+    )
+    db.add(paper)
+    db.flush()
+
+    from .models import PaperQuestion
+
+    for idx, q in enumerate(questions[: len(blueprint)], 1):
+        slot = blueprint[idx - 1]
+        db.add(
+            PaperQuestion(
+                paper_id=paper.id,
+                question_id=q.id,
+                order_index=idx,
+                section_label=slot["label"],
+                option_group=f"CHOICE-{((slot['question_number'] - 1) // 2) + 1}",
+                custom_marks=slot["marks"],
+                question_text_snapshot=q.text,
+            )
+        )
+
+    db.commit()
+
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper.id)
+    )
+    return serialize_paper(db, paper)
+
+
 @app.get("/api/v1/questions", response_model=list[QuestionResponse])
 def list_questions(
     search: str | None = None,
@@ -166,7 +496,9 @@ def list_questions(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[QuestionResponse]:
-    return list_questions_for_user(db, user, search, subject_id, bloom_level, difficulty)
+    return list_questions_for_user(
+        db, user, search, subject_id, bloom_level, difficulty
+    )
 
 
 @app.put("/api/v1/questions/{question_id}", response_model=QuestionResponse)
@@ -195,22 +527,36 @@ def create_paper(
     db: Session = Depends(get_db),
 ) -> dict:
     paper = generate_paper(db, user, payload.model_dump())
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper.id))
-    return serialize_paper(paper)
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper.id)
+    )
+    return serialize_paper(db, paper)
 
 
 @app.get("/api/v1/papers", response_model=list[PaperResponse])
-def list_papers(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> list[dict]:
-    return [serialize_paper(paper) for paper in list_papers_for_user(db, user)]
+def list_papers(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[dict]:
+    return [serialize_paper(db, paper) for paper in list_papers_for_user(db, user)]
 
 
 @app.get("/api/v1/papers/{paper_id}/preview", response_model=PaperResponse)
-def preview_paper(paper_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper_id))
+def preview_paper(
+    paper_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> dict:
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper_id)
+    )
     if paper is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found"
+        )
     ensure_paper_access(db, user, paper)
-    return serialize_paper(paper)
+    return serialize_paper(db, paper)
 
 
 @app.put("/api/v1/papers/{paper_id}", response_model=PaperResponse)
@@ -220,12 +566,24 @@ def edit_paper(
     user: User = Depends(require_roles(Role.TEACHER, Role.HOD, Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> dict:
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper_id))
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper_id)
+    )
     if paper is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found")
-    paper = update_paper(db, user, paper, payload.title, payload.prompt, payload.question_text_overrides)
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper.id))
-    return serialize_paper(paper)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found"
+        )
+    paper = update_paper(
+        db, user, paper, payload.title, payload.prompt, payload.question_text_overrides
+    )
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper.id)
+    )
+    return serialize_paper(db, paper)
 
 
 @app.post("/api/v1/papers/{paper_id}/submit", response_model=PaperResponse)
@@ -234,12 +592,22 @@ def submit_paper_for_review(
     user: User = Depends(require_roles(Role.TEACHER)),
     db: Session = Depends(get_db),
 ) -> dict:
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper_id))
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper_id)
+    )
     if paper is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found"
+        )
     paper = submit_paper(db, user, paper)
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper.id))
-    return serialize_paper(paper)
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper.id)
+    )
+    return serialize_paper(db, paper)
 
 
 @app.get("/api/v1/reviews/pending", response_model=list[PaperResponse])
@@ -247,11 +615,18 @@ def pending_reviews(
     user: User = Depends(require_roles(Role.HOD, Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> list[dict]:
-    stmt = select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.status == PaperStatus.PENDING_REVIEW)
+    stmt = (
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.status == PaperStatus.PENDING_REVIEW)
+    )
     if user.role == Role.HOD and user.dept_id is not None:
         subject_ids = select(Subject.id).where(Subject.dept_id == user.dept_id)
         stmt = stmt.where(QuestionPaper.subject_id.in_(subject_ids))
-    return [serialize_paper(paper) for paper in db.scalars(stmt.order_by(QuestionPaper.submitted_at.desc()))]
+    return [
+        serialize_paper(db, paper)
+        for paper in db.scalars(stmt.order_by(QuestionPaper.submitted_at.desc()))
+    ]
 
 
 @app.post("/api/v1/reviews/{paper_id}/action", response_model=PaperResponse)
@@ -261,12 +636,22 @@ def take_review_action(
     user: User = Depends(require_roles(Role.HOD, Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> dict:
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper_id))
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper_id)
+    )
     if paper is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found"
+        )
     paper = review_paper(db, user, paper, payload.decision, payload.comments)
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper.id))
-    return serialize_paper(paper)
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper.id)
+    )
+    return serialize_paper(db, paper)
 
 
 @app.get("/api/v1/papers/{paper_id}/download")
@@ -275,11 +660,28 @@ def download_paper(
     user: User = Depends(require_roles(Role.HOD, Role.ADMIN, Role.TEACHER)),
     db: Session = Depends(get_db),
 ) -> FileResponse:
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper_id))
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper_id)
+    )
     if paper is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found")
-    path = export_paper_docx(db, user, paper)
-    return FileResponse(path, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", filename=path.name)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found"
+        )
+
+    # Use the download_path from our new generator
+    if paper.download_path and Path(paper.download_path).exists():
+        path = Path(paper.download_path)
+    else:
+        # Fallback to old export if no new path
+        path = export_paper_docx(db, user, paper)
+
+    return FileResponse(
+        path,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=path.name,
+    )
 
 
 @app.delete("/api/v1/papers/{paper_id}", status_code=200, response_class=Response)
@@ -288,9 +690,15 @@ def remove_paper(
     user: User = Depends(require_roles(Role.TEACHER, Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> None:
-    paper = db.scalar(select(QuestionPaper).options(selectinload(QuestionPaper.questions)).where(QuestionPaper.id == paper_id))
+    paper = db.scalar(
+        select(QuestionPaper)
+        .options(selectinload(QuestionPaper.questions))
+        .where(QuestionPaper.id == paper_id)
+    )
     if paper is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found"
+        )
     delete_paper(db, user, paper)
 
 
@@ -320,7 +728,9 @@ def audit_logs(
     _: User = Depends(require_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> list[AuditLog]:
-    return list(db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(100)))
+    return list(
+        db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(100))
+    )
 
 
 @app.get("/api/v1/admin/dashboard", response_model=DashboardResponse)

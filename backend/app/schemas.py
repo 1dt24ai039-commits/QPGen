@@ -67,6 +67,7 @@ class UploadResponse(BaseModel):
     extracted_questions: int
     filename: str
     ai_mode: str
+    summary: dict | None = None
 
 
 class GeneratePaperRequest(BaseModel):
@@ -84,6 +85,10 @@ class GeneratePaperRequest(BaseModel):
     module_numbers: list[int] = Field(default_factory=list)
     difficulty_distribution: dict[str, int] = Field(default_factory=dict)
     co_targets: dict[str, int] = Field(default_factory=dict)
+    co_descriptions: dict[str, str] = Field(default_factory=dict)
+    difficulty: str = "balanced"
+    instructions: str = "Instruction: Answer the following questions"
+    manual_question_ids: list[int] = Field(default_factory=list)
     allow_ai_rewrite: bool = False
 
 
@@ -94,11 +99,18 @@ class PaperQuestionItem(BaseModel):
     section_label: str
     custom_marks: int | None
     text: str
+    course_outcome: str | None = None
+    bloom_level: str | None = None
+    module_number: int | None = None
+    difficulty: str | None = None
 
 
 class PaperResponse(BaseModel):
     id: int
     subject_id: int
+    subject_name: str | None = None
+    subject_code: str | None = None
+    department_name: str | None = None
     title: str
     exam_type: str
     semester: str
@@ -113,7 +125,23 @@ class PaperResponse(BaseModel):
     created_at: datetime
     submitted_at: datetime | None
     reviewed_at: datetime | None
+    ai_config: dict = Field(default_factory=dict)
+    coverage_stats: dict = Field(default_factory=dict)
     questions: list[PaperQuestionItem]
+
+
+class QuestionBankSummaryResponse(BaseModel):
+    total_documents: int
+    total_questions: int
+    verified_questions: int
+    pending_questions: int
+    retrieval_ready_questions: int
+    by_module: dict[str, int]
+    by_rbt: dict[str, int]
+    by_co: dict[str, int]
+    by_difficulty: dict[str, int]
+    recent_documents: list[dict]
+    gaps: list[str]
 
 
 class PaperUpdateRequest(BaseModel):

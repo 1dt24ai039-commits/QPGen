@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { PaperPreview } from "@/components/paper-preview";
+import { useDownloadPaper } from "@/lib/ai-api";
 import { 
   useListPapersApiV1PapersGet, 
   useRemovePaperApiV1PapersPaperIdDelete, 
@@ -21,6 +22,7 @@ export default function History() {
 
   const { data: papers = [], isLoading } = useListPapersApiV1PapersGet();
   const { data: subjects = [] } = useSubjectsApiV1SubjectsGet();
+  const downloadMutation = useDownloadPaper();
 
   const deletePaperMutation = useRemovePaperApiV1PapersPaperIdDelete({
     mutation: {
@@ -44,9 +46,21 @@ export default function History() {
     }
   };
 
-  const handleDownload = (id: number) => {
-    window.open(`/api/v1/papers/${id}/download`, "_blank");
-    toast.success("Downloading paper...");
+  const handleDownload = async (paper: any) => {
+    try {
+      const blob = await downloadMutation.mutateAsync(paper.id);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${paper.title || "question_paper"}.docx`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success("Downloading paper...");
+    } catch (error) {
+      toast.error("Failed to download paper");
+    }
   };
 
   return (
@@ -104,7 +118,7 @@ export default function History() {
                       <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => setSelectedPaper(paper)}>
                         <Eye className="h-4 w-4" />
                       </Button>
-                      <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => handleDownload(paper.id)}>
+                      <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-primary" onClick={() => handleDownload(paper)}>
                         <Download className="h-4 w-4" />
                       </Button>
                       <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(paper.id)} disabled={deletePaperMutation.isPending}>
@@ -133,7 +147,7 @@ export default function History() {
                 <DialogTitle className="text-xl">{selectedPaper?.title}</DialogTitle>
                 <p className="text-sm text-muted-foreground mt-1">Generated on {selectedPaper?.created_at ? format(new Date(selectedPaper.created_at), "PPP") : ""}</p>
               </div>
-              <Button size="sm" onClick={() => selectedPaper && handleDownload(selectedPaper.id)}>
+              <Button size="sm" onClick={() => selectedPaper && handleDownload(selectedPaper)}>
                 <Download className="mr-2 h-4 w-4" /> Download .docx
               </Button>
             </div>
@@ -143,17 +157,13 @@ export default function History() {
               <PaperPreview 
                 formData={{
                   subjectName: getSubjectName(selectedPaper?.subject_id),
+                  subjectCode: selectedPaper?.subject_code,
+                  department: selectedPaper?.department_name,
                   examType: selectedPaper?.exam_type,
                   semester: selectedPaper?.semester
                 }} 
-                questions={selectedPaper?.questions?.map((q: any) => ({
-                  id: q.id,
-                  text: q.text,
-                  marks: q.custom_marks || 0,
-                  co: "CO", // Real preview would need full question details
-                  bloomLevel: "L",
-                  difficulty: "Unknown"
-                })) || []} 
+                questions={selectedPaper?.questions || []}
+                generatedPaper={selectedPaper}
               />
             </div>
           </div>

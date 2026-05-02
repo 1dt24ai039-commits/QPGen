@@ -1,25 +1,25 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { motion, AnimatePresence } from "framer-motion";
-import { Check, ChevronRight, Settings2, FileText, Download, RotateCw, Edit } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Download, Edit, FileText, RotateCw, Search, Settings2, X } from "lucide-react";
 import { toast } from "sonner";
-import { format } from "date-fns";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { departments } from "@/lib/mock-data";
 import { PaperPreview } from "@/components/paper-preview";
-import { useCreatePaperApiV1PapersGeneratePost, useSubjectsApiV1SubjectsGet, useAddQuestionApiV1QuestionsPost } from "@workspace/api-client-react";
+import { useSubjectsApiV1SubjectsGet } from "@workspace/api-client-react";
+import { useAIGeneratePaper, useDownloadPaper, useQuestionBankSummary, useQuestions } from "@/lib/ai-api";
 
 const step1Schema = z.object({
   department: z.string().min(1, "Required"),
@@ -40,29 +40,126 @@ const steps = [
   { id: 3, name: "Preview", icon: Check }
 ];
 
+function buildQuestionBlueprint(maxMarks: number) {
+  if (maxMarks <= 50) {
+    const patterns = [
+      ...Array.from({ length: 4 }, () => [5, 5] as const),
+      ...Array.from({ length: 6 }, () => [4, 6] as const),
+    ];
+    return patterns.flatMap(([partA, partB], index) => [
+      {
+        questionNumber: index + 1,
+        subpart: "a",
+        label: `${index + 1}a`,
+        marks: partA,
+        moduleNumber: Math.floor(index / 2) + 1,
+      },
+      {
+        questionNumber: index + 1,
+        subpart: "b",
+        label: `${index + 1}b`,
+        marks: partB,
+        moduleNumber: Math.floor(index / 2) + 1,
+      },
+    ]);
+  }
+
+  return [
+    ...[
+      [1, "a", 6, 1],
+      [1, "b", 6, 1],
+      [1, "c", 8, 1],
+      [2, "a", 6, 1],
+      [2, "b", 6, 1],
+      [2, "c", 8, 1],
+      [3, "a", 5, 2],
+      [3, "b", 8, 2],
+      [3, "c", 7, 2],
+      [4, "a", 5, 2],
+      [4, "b", 8, 2],
+      [4, "c", 7, 2],
+      [5, "a", 5, 3],
+      [5, "b", 8, 3],
+      [5, "c", 7, 3],
+      [6, "a", 5, 3],
+      [6, "b", 8, 3],
+      [6, "c", 7, 3],
+      [7, "a", 10, 4],
+      [7, "b", 10, 4],
+      [8, "a", 10, 4],
+      [8, "b", 10, 4],
+      [9, "a", 10, 5],
+      [9, "b", 10, 5],
+      [10, "a", 10, 5],
+      [10, "b", 10, 5],
+    ] as const,
+  ].map(([questionNumber, subpart, marks, moduleNumber]) => ({
+    questionNumber,
+    subpart,
+    label: `${questionNumber}${subpart}`,
+    marks,
+    moduleNumber,
+  }));
+}
+
 export default function GeneratePaper() {
   const [currentStep, setCurrentStep] = useState(1);
   const [isAutoGenerate, setIsAutoGenerate] = useState(true);
   const [generatedQuestions, setGeneratedQuestions] = useState<any[]>([]);
+  const [generatedPaper, setGeneratedPaper] = useState<any>(null);
+  const [manualSearch, setManualSearch] = useState("");
+  const [manualSelectedIds, setManualSelectedIds] = useState<number[]>([]);
   const [difficultyDist, setDifficultyDist] = useState({ easy: 30, medium: 50, hard: 20 });
+  const [selectedModules, setSelectedModules] = useState<number[]>([1, 2, 3, 4, 5]);
   const [coTargets, setCoTargets] = useState<Record<string, number>>({ 
     "CO1": 20, "CO2": 20, "CO3": 20, "CO4": 20, "CO5": 20 
   });
+  const [coDescriptions, setCoDescriptions] = useState<Record<string, string>>({
+    CO1: "",
+    CO2: "",
+    CO3: "",
+    CO4: "",
+    CO5: "",
+  });
+  const [instructions, setInstructions] = useState("Instruction: Answer the following questions");
 
   const { data: subjectsData = [] } = useSubjectsApiV1SubjectsGet();
+  const generatePaperMutation = useAIGeneratePaper();
+  const downloadMutation = useDownloadPaper();
 
-  const generatePaperMutation = useCreatePaperApiV1PapersGeneratePost({
-    mutation: {
-      onSuccess: (data: any) => {
-        setGeneratedQuestions(data.questions || []);
-        setCurrentStep(3);
-        toast.success("Question paper generated successfully!");
-      },
-      onError: (error: any) => {
-        toast.error(`Generation failed: ${error.message || 'Unknown error'}`);
-      }
+  const handleDownload = async () => {
+    if (!generatedPaper?.id) {
+      toast.error("No paper to download");
+      return;
     }
-  });
+
+    try {
+      const blob = await downloadMutation.mutateAsync(generatedPaper.id);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${generatedPaper.title || 'question_paper'}.docx`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success("Paper downloaded successfully!");
+    } catch (err) {
+      toast.error("Download failed");
+    }
+  };
+
+  useEffect(() => {
+    if (generatePaperMutation.isSuccess && generatePaperMutation.data) {
+      setGeneratedQuestions(generatePaperMutation.data.questions || []);
+      setGeneratedPaper(generatePaperMutation.data);
+      setCurrentStep(3);
+      toast.success("Question paper generated successfully!");
+    }
+    if (generatePaperMutation.isError) {
+      toast.error(`Generation failed: ${(generatePaperMutation.error as Error).message || 'Unknown error'}`);
+    }
+  }, [generatePaperMutation.isSuccess, generatePaperMutation.isError, generatePaperMutation.data, generatePaperMutation.error]);
 
   const form = useForm<z.infer<typeof step1Schema>>({
     resolver: zodResolver(step1Schema),
@@ -72,34 +169,142 @@ export default function GeneratePaper() {
       duration: "1.5 hrs"
     }
   });
+  const selectedSubjectId = form.watch("subjectId");
+  const selectedMaxMarks = form.watch("maxMarks") || 50;
+  const selectedRbtLevels = form.watch("rbtLevels");
+  const selectedSubject = subjectsData.find(
+    (subject) => subject.id.toString() === selectedSubjectId,
+  );
+  const departmentOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          subjectsData
+            .map((subject) => subject.department_name)
+            .filter((value): value is string => Boolean(value)),
+        ),
+      ),
+    [subjectsData],
+  );
+  const blueprint = useMemo(
+    () => buildQuestionBlueprint(selectedMaxMarks),
+    [selectedMaxMarks],
+  );
+  const requiredQuestionCount = blueprint.length;
+  const { data: bankSummary } = useQuestionBankSummary(
+    selectedSubjectId ? parseInt(selectedSubjectId) : undefined,
+  );
+  const { data: subjectQuestions = [], isLoading: isLoadingManualQuestions } = useQuestions(
+    selectedSubjectId ? parseInt(selectedSubjectId) : undefined,
+  );
 
-  const generateQuestions = () => {
-    const values = form.getValues();
-    const durationMinutes = values.duration.includes('1.5') ? 90 : parseInt(values.duration) * 60 || 60;
-    const subject = subjectsData.find(s => s.id.toString() === values.subjectId);
-    
-    generatePaperMutation.mutate({
-      data: {
-        subject_id: parseInt(values.subjectId),
-        title: `${values.examType} - ${subject?.name || 'Paper'}`,
-        exam_type: values.examType,
-        semester: values.semester,
-        batch: values.batch,
-        max_marks: values.maxMarks,
-        duration_minutes: durationMinutes,
-        exam_date: values.dateOfIat,
-        teaching_department: values.teachingDept,
-        prompt: `Generate a ${values.examType} paper for subject ID ${values.subjectId}`,
-        rbt_levels: values.rbtLevels,
-        allow_ai_rewrite: isAutoGenerate,
-        difficulty_distribution: difficultyDist,
-        co_targets: coTargets
+  useEffect(() => {
+    if (!selectedSubject) {
+      return;
+    }
+
+    form.setValue("department", selectedSubject.department_name || "");
+    form.setValue("semester", selectedSubject.semester.toString());
+    if (!form.getValues("teachingDept")) {
+      form.setValue("teachingDept", selectedSubject.department_name || "AIML");
+    }
+  }, [form, selectedSubject]);
+
+  useEffect(() => {
+    setManualSelectedIds([]);
+    setManualSearch("");
+  }, [selectedSubjectId, selectedMaxMarks]);
+
+  const manualQuestionResults = useMemo(() => {
+    const searchTerm = manualSearch.trim().toLowerCase();
+    return subjectQuestions.filter((question) => {
+      if (selectedModules.length > 0 && !selectedModules.includes(question.module_number)) {
+        return false;
       }
+      if (selectedRbtLevels.length > 0 && !selectedRbtLevels.includes(question.bloom_level)) {
+        return false;
+      }
+      if (!searchTerm) {
+        return true;
+      }
+      const haystack = `${question.text} ${question.course_outcome} ${question.bloom_level} ${question.difficulty}`.toLowerCase();
+      return haystack.includes(searchTerm);
+    });
+  }, [manualSearch, selectedModules, selectedRbtLevels, subjectQuestions]);
+
+  const manualSelectedQuestions = useMemo(
+    () =>
+      manualSelectedIds
+        .map((questionId) => subjectQuestions.find((question) => question.id === questionId))
+        .filter((question): question is NonNullable<typeof question> => Boolean(question)),
+    [manualSelectedIds, subjectQuestions],
+  );
+
+  const toggleManualQuestion = (questionId: number) => {
+    setManualSelectedIds((current) => {
+      if (current.includes(questionId)) {
+        return current.filter((id) => id !== questionId);
+      }
+      if (current.length >= requiredQuestionCount) {
+        toast.error(`This template needs exactly ${requiredQuestionCount} questions.`);
+        return current;
+      }
+      return [...current, questionId];
     });
   };
 
-  const handleDownload = () => {
-    toast.success("Paper downloaded successfully as .docx");
+  const moveManualQuestion = (index: number, direction: -1 | 1) => {
+    setManualSelectedIds((current) => {
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= current.length) {
+        return current;
+      }
+      const reordered = [...current];
+      [reordered[index], reordered[nextIndex]] = [reordered[nextIndex], reordered[index]];
+      return reordered;
+    });
+  };
+
+  const generateQuestions = () => {
+    const values = form.getValues();
+    if (selectedModules.length === 0) {
+      toast.error("Select at least one module");
+      return;
+    }
+    const durationMinutes = values.duration.includes('1.5') ? 90 : parseInt(values.duration) * 60 || 60;
+    const subject = subjectsData.find(s => s.id.toString() === values.subjectId);
+    const difficultyPreference = Object.entries(difficultyDist).sort((left, right) => right[1] - left[1]);
+    const difficulty =
+      difficultyPreference.length > 1 &&
+      Math.abs(difficultyPreference[0][1] - difficultyPreference[1][1]) < 10
+        ? "balanced"
+        : difficultyPreference[0]?.[0] || "balanced";
+
+    if (!isAutoGenerate && manualSelectedIds.length !== requiredQuestionCount) {
+      toast.error(`Select exactly ${requiredQuestionCount} questions for this template.`);
+      return;
+    }
+    
+    generatePaperMutation.mutate({
+      subject_id: parseInt(values.subjectId),
+      title: `${values.examType} - ${subject?.name || 'Paper'}`,
+      exam_type: values.examType,
+      semester: values.semester,
+      batch: values.batch,
+      max_marks: values.maxMarks,
+      duration_minutes: durationMinutes,
+      exam_date: values.dateOfIat || undefined,
+      teaching_department: values.teachingDept,
+      prompt: `Generate ${values.examType} paper for ${subject?.name} covering modules ${selectedModules.join(", ")} with RBT levels ${values.rbtLevels.join(", ")} and CO targets ${Object.entries(coTargets).map(([co, value]) => `${co}:${value}%`).join(", ")}`,
+      rbt_levels: values.rbtLevels,
+      module_numbers: selectedModules,
+      co_targets: coTargets,
+      co_descriptions: coDescriptions,
+      difficulty_distribution: difficultyDist,
+      difficulty,
+      instructions,
+      manual_question_ids: isAutoGenerate ? [] : manualSelectedIds,
+    });
   };
 
   return (
@@ -175,7 +380,11 @@ export default function GeneratePaper() {
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
-                                {departments.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                                {departmentOptions.map((department) => (
+                                  <SelectItem key={department} value={department}>
+                                    {department}
+                                  </SelectItem>
+                                ))}
                               </SelectContent>
                             </Select>
                             <FormMessage />
@@ -275,9 +484,17 @@ export default function GeneratePaper() {
                           render={({ field }) => (
                             <FormItem>
                               <FormLabel>Max Marks</FormLabel>
-                              <FormControl>
-                                <Input type="number" {...field} />
-                              </FormControl>
+                              <Select onValueChange={(val) => field.onChange(parseInt(val))} defaultValue={field.value.toString()}>
+                                <FormControl>
+                                  <SelectTrigger>
+                                    <SelectValue placeholder="Select marks" />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  <SelectItem value="50">50 Marks</SelectItem>
+                                  <SelectItem value="100">100 Marks</SelectItem>
+                                </SelectContent>
+                              </Select>
                               <FormMessage />
                             </FormItem>
                           )}
@@ -335,6 +552,38 @@ export default function GeneratePaper() {
                         )}
                       />
                     </div>
+
+                    {selectedSubject && bankSummary && (
+                      <div className="rounded-xl border bg-muted/20 p-4">
+                        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                          <div>
+                            <p className="text-sm font-semibold">Question Bank Readiness</p>
+                            <p className="text-sm text-muted-foreground">
+                              {selectedSubject.name} currently has {bankSummary.total_questions} indexed questions across {bankSummary.total_documents} uploaded source files.
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-3 gap-3 text-center">
+                            <div className="rounded-lg bg-background px-3 py-2">
+                              <p className="text-lg font-bold">{bankSummary.retrieval_ready_questions}</p>
+                              <p className="text-[11px] text-muted-foreground">Retrieval Ready</p>
+                            </div>
+                            <div className="rounded-lg bg-background px-3 py-2">
+                              <p className="text-lg font-bold">{bankSummary.verified_questions}</p>
+                              <p className="text-[11px] text-muted-foreground">Verified</p>
+                            </div>
+                            <div className="rounded-lg bg-background px-3 py-2">
+                              <p className="text-lg font-bold">{bankSummary.pending_questions}</p>
+                              <p className="text-[11px] text-muted-foreground">Pending</p>
+                            </div>
+                          </div>
+                        </div>
+                        {bankSummary.gaps.length > 0 && (
+                          <p className="mt-3 text-xs text-amber-700">
+                            Coverage watchlist: {bankSummary.gaps.slice(0, 2).join(" ")}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     <Separator />
 
@@ -425,6 +674,30 @@ export default function GeneratePaper() {
                 {isAutoGenerate ? (
                   <div className="space-y-8">
                     <div className="space-y-4">
+                      <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Modules to Cover</h3>
+                      <div className="grid grid-cols-2 gap-3 rounded-lg border border-muted/50 bg-muted/20 p-4 md:grid-cols-5">
+                        {[1, 2, 3, 4, 5].map((moduleNumber) => (
+                          <label
+                            key={moduleNumber}
+                            className="flex items-center gap-3 rounded-md bg-background px-3 py-2 text-sm"
+                          >
+                            <Checkbox
+                              checked={selectedModules.includes(moduleNumber)}
+                              onCheckedChange={(checked) => {
+                                setSelectedModules((current) =>
+                                  checked
+                                    ? [...current, moduleNumber].sort((left, right) => left - right)
+                                    : current.filter((value) => value !== moduleNumber),
+                                );
+                              }}
+                            />
+                            <span>Module {moduleNumber}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-4">
                       <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Difficulty Distribution</h3>
                       <div className="space-y-6 bg-muted/20 p-6 rounded-lg border border-muted/50">
                         <div className="space-y-3">
@@ -483,14 +756,165 @@ export default function GeneratePaper() {
                         ))}
                       </div>
                     </div>
+
+                    <div className="space-y-4">
+                      <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">CO Descriptions for the Printed Paper</h3>
+                      <div className="grid gap-4 md:grid-cols-2">
+                        {["CO1", "CO2", "CO3", "CO4", "CO5"].map((co) => (
+                          <div key={co} className="space-y-2">
+                            <Label>{co}</Label>
+                            <Textarea
+                              value={coDescriptions[co]}
+                              onChange={(event) =>
+                                setCoDescriptions((current) => ({
+                                  ...current,
+                                  [co]: event.target.value,
+                                }))
+                              }
+                              rows={2}
+                              placeholder={`Description for ${co}`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Instruction Line</Label>
+                      <Textarea
+                        value={instructions}
+                        onChange={(event) => setInstructions(event.target.value)}
+                        rows={2}
+                        placeholder="Instruction: Answer the following questions"
+                      />
+                    </div>
                   </div>
                 ) : (
-                  <div className="text-center py-12 bg-muted/20 rounded-lg border border-dashed">
-                    <FileText className="h-12 w-12 mx-auto text-muted-foreground opacity-50 mb-4" />
-                    <h3 className="text-lg font-medium">Manual Selection Mode</h3>
-                    <p className="text-sm text-muted-foreground max-w-md mx-auto mt-2">
-                      In a full implementation, this would show a searchable data table of all questions where you can manually select the ones you want.
-                    </p>
+                  <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
+                    <div className="space-y-4">
+                      <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-4">
+                        <h3 className="text-lg font-medium">Manual Selection Mode</h3>
+                        <p className="text-sm text-muted-foreground">
+                          Select exactly {requiredQuestionCount} questions. Their order in the selected list becomes the final paper order and slot mapping.
+                        </p>
+                      </div>
+                      <div className="relative">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          value={manualSearch}
+                          onChange={(event) => setManualSearch(event.target.value)}
+                          placeholder="Search the selected subject question bank..."
+                          className="pl-9"
+                        />
+                      </div>
+                      <div className="max-h-[460px] overflow-y-auto rounded-lg border">
+                        {isLoadingManualQuestions ? (
+                          <div className="p-6 text-sm text-muted-foreground">
+                            Loading question bank...
+                          </div>
+                        ) : manualQuestionResults.length === 0 ? (
+                          <div className="p-6 text-sm text-muted-foreground">
+                            No questions match the current subject, module, and RBT filters.
+                          </div>
+                        ) : (
+                          <div className="divide-y">
+                            {manualQuestionResults.map((question) => {
+                              const selectedIndex = manualSelectedIds.indexOf(question.id);
+                              const isSelected = selectedIndex >= 0;
+                              return (
+                                <button
+                                  key={question.id}
+                                  type="button"
+                                  onClick={() => toggleManualQuestion(question.id)}
+                                  className={`w-full px-4 py-3 text-left transition-colors ${
+                                    isSelected ? "bg-primary/5" : "hover:bg-muted/40"
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-4">
+                                    <div className="space-y-2">
+                                      <p className="text-sm font-medium leading-relaxed">
+                                        {question.text}
+                                      </p>
+                                      <p className="text-xs text-muted-foreground">
+                                        Module {question.module_number} • {question.course_outcome} • {question.bloom_level} • {question.difficulty} • {question.marks} marks
+                                      </p>
+                                    </div>
+                                    <div className="shrink-0 text-xs font-medium">
+                                      {isSelected ? `Slot ${blueprint[selectedIndex]?.label}` : "Add"}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-4 rounded-lg border bg-muted/20 p-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="text-lg font-medium">Selected Questions</h3>
+                          <p className="text-sm text-muted-foreground">
+                            {manualSelectedQuestions.length}/{requiredQuestionCount} chosen
+                          </p>
+                        </div>
+                      </div>
+                      <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
+                        {manualSelectedQuestions.length === 0 ? (
+                          <div className="rounded-lg border border-dashed bg-background px-4 py-6 text-sm text-muted-foreground">
+                            Pick questions from the left panel to build the paper.
+                          </div>
+                        ) : (
+                          manualSelectedQuestions.map((question, index) => (
+                            <div key={question.id} className="rounded-lg border bg-background p-3 shadow-sm">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="space-y-2">
+                                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                    Slot {blueprint[index]?.label} • Module {question.module_number}
+                                  </p>
+                                  <p className="text-sm leading-relaxed">{question.text}</p>
+                                  <p className="text-xs text-muted-foreground">
+                                    {question.course_outcome} • {question.bloom_level} • {question.difficulty} • {question.marks} marks
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 flex-col gap-1">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-8 w-8"
+                                    onClick={() => moveManualQuestion(index, -1)}
+                                    disabled={index === 0}
+                                  >
+                                    <ArrowUp className="h-4 w-4" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-8 w-8"
+                                    onClick={() => moveManualQuestion(index, 1)}
+                                    disabled={index === manualSelectedQuestions.length - 1}
+                                  >
+                                    <ArrowDown className="h-4 w-4" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-8 w-8 text-destructive"
+                                    onClick={() => toggleManualQuestion(question.id)}
+                                  >
+                                    <X className="h-4 w-4" />
+                                  </Button>
+                                </div>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
               </CardContent>
@@ -541,16 +965,14 @@ export default function GeneratePaper() {
                     <PaperPreview 
                       formData={{
                         ...form.getValues(),
-                        subjectName: subjectsData.find(s => s.id.toString() === form.getValues().subjectId)?.name || 'Subject'
+                        subjectName: selectedSubject?.name || 'Subject',
+                        subjectCode: selectedSubject?.code || generatedPaper?.subject_code || "N/A",
+                        department: form.getValues().department || generatedPaper?.department_name || "Department",
+                        instructions,
+                        coDescriptions,
                       }} 
-                      questions={generatedQuestions?.map(q => ({
-                        id: q.id,
-                        text: q.text,
-                        marks: q.custom_marks || 0,
-                        co: "CO", // Map proper CO if available
-                        bloomLevel: "L", // Map proper RBT if available
-                        difficulty: "Medium"
-                      })) || []} 
+                      questions={generatedQuestions || []}
+                      generatedPaper={generatedPaper}
                     />
                   </div>
                 </div>

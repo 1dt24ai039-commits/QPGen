@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Switch, Route, Router as WouterRouter } from "wouter";
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
@@ -6,15 +7,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "next-themes";
 import NotFound from "@/pages/not-found";
 import { Layout } from "@/components/layout";
+import { Spinner } from "@/components/ui/spinner";
 
-// Pages
-import Home from "@/pages/home";
-import GeneratePaper from "@/pages/generate";
-import QuestionBank from "@/pages/questions";
-import History from "@/pages/history";
-import Settings from "@/pages/settings";
-import Login from "@/pages/login";
-import Review from "@/pages/review";
+const Home = lazy(() => import("@/pages/home"));
+const GeneratePaper = lazy(() => import("@/pages/generate"));
+const QuestionBank = lazy(() => import("@/pages/questions"));
+const History = lazy(() => import("@/pages/history"));
+const Settings = lazy(() => import("@/pages/settings"));
+const Login = lazy(() => import("@/pages/login"));
+const Review = lazy(() => import("@/pages/review"));
 
 import { setAuthTokenGetter } from "@workspace/api-client-react";
 
@@ -42,16 +43,24 @@ const queryClient = new QueryClient({
 
 function Router() {
   return (
-    <Switch>
-      <Route path="/login" component={Login} />
-      <Route path="/" component={Home} />
-      <Route path="/generate" component={GeneratePaper} />
-      <Route path="/questions" component={QuestionBank} />
-      <Route path="/history" component={History} />
-      <Route path="/review" component={Review} />
-      <Route path="/settings" component={Settings} />
-      <Route component={NotFound} />
-    </Switch>
+    <Suspense
+      fallback={
+        <div className="flex min-h-[40vh] items-center justify-center">
+          <Spinner />
+        </div>
+      }
+    >
+      <Switch>
+        <Route path="/login" component={Login} />
+        <Route path="/" component={Home} />
+        <Route path="/generate" component={GeneratePaper} />
+        <Route path="/questions" component={QuestionBank} />
+        <Route path="/history" component={History} />
+        <Route path="/review" component={Review} />
+        <Route path="/settings" component={Settings} />
+        <Route component={NotFound} />
+      </Switch>
+    </Suspense>
   );
 }
 

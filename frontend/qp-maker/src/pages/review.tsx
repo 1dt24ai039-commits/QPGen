@@ -2,7 +2,6 @@ import { useState } from "react";
 import { CheckCircle, XCircle, Eye, Calendar, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
@@ -193,17 +192,13 @@ export default function Review() {
               <PaperPreview 
                 formData={{
                   subjectName: getSubjectName(selectedPaper?.subject_id),
+                  subjectCode: selectedPaper?.subject_code,
+                  department: selectedPaper?.department_name,
                   examType: selectedPaper?.exam_type,
                   semester: selectedPaper?.semester
                 }} 
-                questions={selectedPaper?.questions?.map((q: any) => ({
-                  id: q.id,
-                  text: q.text,
-                  marks: q.custom_marks || 0,
-                  co: q.co_level || "CO1", 
-                  bloomLevel: q.bloom_level || "L2",
-                  difficulty: q.difficulty || "Medium"
-                })) || []} 
+                questions={selectedPaper?.questions || []}
+                generatedPaper={selectedPaper}
               />
             </div>
           </div>

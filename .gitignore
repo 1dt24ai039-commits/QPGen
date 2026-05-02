@@ -58,6 +58,8 @@ venv/
 
 # App Data
 backend/qpgen.db
+qpgen.db
+*.db
 backend/.env
 storage/
 uploads/
