@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { createElement, lazy, Suspense, type ReactNode } from "react";
 import { Switch, Route, Router as WouterRouter } from "wouter";
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
@@ -18,6 +18,27 @@ const Login = lazy(() => import("@/pages/login"));
 const Review = lazy(() => import("@/pages/review"));
 
 import { setAuthTokenGetter } from "@workspace/api-client-react";
+
+type ThemeProviderCompatProps = {
+  attribute: "class";
+  defaultTheme: string;
+  enableSystem: boolean;
+  children?: ReactNode;
+};
+
+function AppThemeProvider({ children }: { children: ReactNode }) {
+  return createElement(
+    ThemeProvider as unknown as (
+      props: ThemeProviderCompatProps,
+    ) => ReturnType<typeof createElement>,
+    {
+      attribute: "class",
+      defaultTheme: "light",
+      enableSystem: false,
+    },
+    children,
+  );
+}
 
 // Initialize auth token getter
 setAuthTokenGetter(() => localStorage.getItem("access_token"));
@@ -66,7 +87,7 @@ function Router() {
 
 function App() {
   return (
-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+    <AppThemeProvider>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <WouterRouter base={import.meta.env.BASE_URL?.replace(/\/$/, "") || ""}>
@@ -77,7 +98,7 @@ function App() {
           <Toaster richColors position="top-right" />
         </TooltipProvider>
       </QueryClientProvider>
-    </ThemeProvider>
+    </AppThemeProvider>
   );
 }
 

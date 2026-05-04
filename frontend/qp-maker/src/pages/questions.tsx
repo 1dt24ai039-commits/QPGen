@@ -44,6 +44,7 @@ export default function Questions() {
   const [selectedBloom, setSelectedBloom] = useState("all");
   const [selectedDifficulty, setSelectedDifficulty] = useState("all");
   const [selectedCO, setSelectedCO] = useState("all");
+  const [selectedDocument, setSelectedDocument] = useState("all");
   const [uploadSubject, setUploadSubject] = useState("");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -102,9 +103,10 @@ export default function Questions() {
       if (selectedSubject !== "all" && q.subject_id !== parseInt(selectedSubject)) return false;
       if (selectedModule !== "all" && (q.module_number || 1) !== parseInt(selectedModule)) return false;
       if (selectedCO !== "all" && q.course_outcome !== selectedCO) return false;
+      if (selectedDocument !== "all" && q.source_doc_id !== parseInt(selectedDocument)) return false;
       return true;
     });
-  }, [questions, selectedSubject, selectedModule, selectedCO]);
+  }, [questions, selectedSubject, selectedModule, selectedCO, selectedDocument]);
 
   const handleAIPrint = async () => {
     if (!uploadFile || !uploadSubject) {
@@ -244,7 +246,7 @@ export default function Questions() {
                   AI-Powered Question Extraction
                 </DialogTitle>
                 <DialogDescription>
-                  Upload question bank and AI will extract & classify all questions.
+                  Upload PDF, DOCX, images, or text notes and AI will extract and classify the questions.
                 </DialogDescription>
               </DialogHeader>
               
@@ -270,7 +272,7 @@ export default function Questions() {
                   <div className="border-2 border-dashed rounded-lg p-6 text-center hover:bg-muted/50 transition-colors cursor-pointer">
                     <input
                       type="file"
-                      accept=".pdf,.docx,.doc,.png,.jpg,.jpeg"
+                      accept=".pdf,.docx,.doc,.rtf,.txt,.md,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
                       className="hidden"
                       id="file-upload"
                       onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
@@ -542,6 +544,15 @@ export default function Questions() {
                       {["CO1","CO2","CO3","CO4","CO5","CO6"].map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                     </SelectContent>
                   </Select>
+                  <Select value={selectedDocument} onValueChange={setSelectedDocument}>
+                    <SelectTrigger className="w-36 truncate"><SelectValue placeholder="Document" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Documents</SelectItem>
+                      {bankSummary?.recent_documents?.map((doc: any) => (
+                        <SelectItem key={doc.id} value={doc.id.toString()}>{doc.filename}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
               <div className="text-sm text-muted-foreground">
@@ -581,6 +592,12 @@ export default function Questions() {
                         <TableCell className="font-medium">{idx + 1}</TableCell>
                         <TableCell className="max-w-md">
                           <p className="truncate" title={q.text}>{q.text}</p>
+                          {q.source_doc_id && (
+                            <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
+                              <FileText className="w-3 h-3" />
+                              {bankSummary?.recent_documents?.find((d: any) => d.id === q.source_doc_id)?.filename || `Doc #${q.source_doc_id}`}
+                            </p>
+                          )}
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline">{subjects.find((s: any) => s.id === q.subject_id)?.code || q.subject_id}</Badge>
